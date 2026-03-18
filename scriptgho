@@ -1,0 +1,273 @@
+-- LocalScript (StarterPlayerScripts)
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+-- ===== SETTINGS =====
+local settings = {
+    esp = false,
+    aim = false,
+    fov = true,
+    fovRadius = 300,
+    smoothness = 1,
+    prediction = 0,
+}
+
+-- ===== CHARACTER =====
+local root
+local function updateChar(c)
+    root = c:WaitForChild("HumanoidRootPart",5)
+end
+
+if player.Character then updateChar(player.Character) end
+player.CharacterAdded:Connect(updateChar)
+
+-- ===== GUI =====
+local gui = Instance.new("ScreenGui", game.CoreGui)
+
+local frame = Instance.new("Frame", gui)
+frame.Size = UDim2.new(0,300,0,250)
+frame.Position = UDim2.new(0,50,0,100)
+frame.BackgroundColor3 = Color3.fromRGB(30,30,30)
+frame.Active = true
+frame.Draggable = true
+Instance.new("UICorner",frame)
+
+UIS.InputBegan:Connect(function(i,gp)
+    if not gp and i.KeyCode == Enum.KeyCode.RightShift then
+        frame.Visible = not frame.Visible
+    end
+end)
+
+local function btn(txt,y)
+    local b = Instance.new("TextButton", frame)
+    b.Size = UDim2.new(1,0,0,35)
+    b.Position = UDim2.new(0,0,0,y)
+    b.Text = txt
+    return b
+end
+
+local function label(txt,y)
+    local l = Instance.new("TextLabel", frame)
+    l.Size = UDim2.new(1,0,0,25)
+    l.Position = UDim2.new(0,0,0,y)
+    l.Text = txt
+    l.BackgroundTransparency = 1
+    return l
+end
+
+-- UI
+local espBtn = btn("ESP OFF",0)
+local aimBtn = btn("Aim OFF",35)
+
+local fovLabel = label("FOV: 300",70)
+local fovUp = btn("+",95)
+local fovDown = btn("-",130)
+
+-- ===== FOV =====
+local fovCircle = Drawing.new("Circle")
+fovCircle.Filled = false
+fovCircle.Thickness = 2
+fovCircle.Color = Color3.fromRGB(0,255,255)
+
+-- ===== WALL CHECK =====
+local function isVisible(part)
+    local origin = camera.CFrame.Position
+    local direction = (part.Position - origin)
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Blacklist
+    params.FilterDescendantsInstances = {player.Character}
+
+    local result = workspace:Raycast(origin, direction, params)
+
+    if result then
+        return result.Instance:IsDescendantOf(part.Parent)
+    end
+
+    return true
+end
+
+-- ===== TARGET (HEAD ONLY) =====
+local function getTarget()
+    local closest=nil
+    local shortest=math.huge
+
+    for _,p in pairs(Players:GetPlayers()) do
+        if p~=player 
+        and p.Character 
+        and p.Character:FindFirstChild("Head")
+        and p.Character:FindFirstChild("HumanoidRootPart")
+        and p.Team ~= player.Team then
+            
+            local head = p.Character.Head
+
+            -- Wall Check
+            if not isVisible(head) then
+                continue
+            end
+
+            local pos,vis = camera:WorldToViewportPoint(head.Position)
+
+            if vis then
+                local dist2D = (Vector2.new(pos.X,pos.Y) - Vector2.new(camera.ViewportSize.X/2,camera.ViewportSize.Y/2)).Magnitude
+                
+                if dist2D < settings.fovRadius and dist2D < shortest then
+                    shortest = dist2D
+                    closest = head -- 🎯 ล็อกหัว 100%
+                end
+            end
+        end
+    end
+
+    return closest
+end
+
+-- ===== ESP =====
+local espCache = {}
+
+local function createESP(p)
+    local esp = {
+        box = Drawing.new("Square"),
+        name = Drawing.new("Text"),
+        hp = Drawing.new("Line")
+    }
+
+    esp.box.Thickness = 2
+    esp.name.Size = 13
+    esp.name.Center = true
+    esp.name.Outline = true
+    esp.hp.Thickness = 3
+
+    espCache[p] = esp
+end
+
+local function addPlayer(p)
+    if p == player then return end
+    if espCache[p] then return end
+    createESP(p)
+end
+
+local function removePlayer(p)
+    if espCache[p] then
+        for _,v in pairs(espCache[p]) do
+            if v.Remove then v:Remove() end
+        end
+        espCache[p] = nil
+    end
+end
+
+for _,p in pairs(Players:GetPlayers()) do
+    addPlayer(p)
+end
+
+Players.PlayerAdded:Connect(addPlayer)
+Players.PlayerRemoving:Connect(removePlayer)
+
+-- ===== LOOP =====
+RunService.RenderStepped:Connect(function()
+
+    -- FOV
+    fovCircle.Position = Vector2.new(camera.ViewportSize.X/2, camera.ViewportSize.Y/2)
+    fovCircle.Radius = settings.fovRadius
+    fovCircle.Visible = settings.fov
+
+    -- AIM (HEAD LOCK)
+    if settings.aim and root then
+        local target = getTarget()
+        if target then
+            local vel = target.Velocity or Vector3.zero
+            local predicted = target.Position + (vel * settings.prediction)
+
+            local desired = CFrame.new(camera.CFrame.Position, predicted)
+
+            local dist = (camera.CFrame.Position - target.Position).Magnitude
+            local smooth = math.clamp(settings.smoothness + dist/1000, 0.05, 0.3)
+
+            camera.CFrame = camera.CFrame:Lerp(desired, smooth)
+            fovCircle.Color = Color3.fromRGB(255,0,0)
+        else
+            fovCircle.Color = Color3.fromRGB(0,255,255)
+        end
+    end
+
+    -- ESP
+    for p,esp in pairs(espCache) do
+        local char = p.Character
+
+        if not settings.esp or not char or not char:FindFirstChild("HumanoidRootPart") then
+            esp.box.Visible=false
+            esp.name.Visible=false
+            esp.hp.Visible=false
+            continue
+        end
+
+        if p.Team == player.Team then
+            esp.box.Visible=false
+            esp.name.Visible=false
+            esp.hp.Visible=false
+            continue
+        end
+
+        local hrp = char.HumanoidRootPart
+        local hum = char:FindFirstChild("Humanoid")
+
+        local pos,vis = camera:WorldToViewportPoint(hrp.Position)
+
+        if not vis then
+            esp.box.Visible=false
+            esp.name.Visible=false
+            esp.hp.Visible=false
+            continue
+        end
+
+        local dist = (root.Position - hrp.Position).Magnitude
+        local scale = math.clamp(1/dist * 100, 0.5, 2)
+        local size = Vector2.new(40,60) * scale
+
+        esp.box.Size = size
+        esp.box.Position = Vector2.new(pos.X-size.X/2,pos.Y-size.Y/2)
+        esp.box.Visible=true
+
+        esp.name.Text = p.Name.." ["..math.floor(dist).."]"
+        esp.name.Position = Vector2.new(pos.X,pos.Y-size.Y/2-15)
+        esp.name.Visible=true
+
+        if hum then
+            local hp = hum.Health/hum.MaxHealth
+            local color = Color3.fromRGB(255*(1-hp),255*hp,0)
+
+            esp.box.Color = color
+            esp.hp.Color = color
+
+            esp.hp.From = Vector2.new(pos.X-size.X/2-5,pos.Y+size.Y/2)
+            esp.hp.To = Vector2.new(pos.X-size.X/2-5,pos.Y+size.Y/2-(size.Y*hp))
+            esp.hp.Visible=true
+        end
+    end
+end)
+
+-- ===== BUTTON =====
+espBtn.MouseButton1Click:Connect(function()
+    settings.esp = not settings.esp
+    espBtn.Text = "ESP "..(settings.esp and "ON" or "OFF")
+end)
+
+aimBtn.MouseButton1Click:Connect(function()
+    settings.aim = not settings.aim
+    aimBtn.Text = "Aim "..(settings.aim and "ON" or "OFF")
+end)
+
+fovUp.MouseButton1Click:Connect(function()
+    settings.fovRadius += 20
+    fovLabel.Text = "FOV: "..settings.fovRadius
+end)
+
+fovDown.MouseButton1Click:Connect(function()
+    settings.fovRadius -= 20
+    fovLabel.Text = "FOV: "..settings.fovRadius
+end)
